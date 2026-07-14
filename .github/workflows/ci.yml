@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  backend-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:15-3.4
+        env:
+          POSTGRES_DB: municipal_test
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_password
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U test_user -d municipal_test"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        working-directory: backend
+        run: pip install -r requirements.txt
+
+      - name: Lint (ruff)
+        working-directory: backend
+        run: pip install ruff && ruff check app tests
+
+      - name: Run unit tests
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+asyncpg://test_user:test_password@localhost:5432/municipal_test
+          REDIS_URL: redis://localhost:6379/0
+          JWT_SECRET_KEY: ci-test-secret-key-at-least-32-characters-long
+          OBJECT_STORAGE_ENDPOINT: localhost:9000
+          OBJECT_STORAGE_ACCESS_KEY: test
+          OBJECT_STORAGE_SECRET_KEY: test
+        run: pytest --cov=app --cov-report=term-missing
+
+  ai-service-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build AI service image
+        working-directory: ai_service
+        run: docker build -t municipal-ai-service:ci .
+
+  backend-image-build:
+    runs-on: ubuntu-latest
+    needs: backend-test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build backend image
+        working-directory: backend
+        run: docker build -t municipal-backend:ci .
+
+  # Deploy job intentionally omitted from this reference workflow — real
+  # deployment credentials/targets (registry, SSH host, k8s context) are
+  # municipality-specific and shouldn't be guessed here. See
+  # deployment/README.md for the manual deployment steps this CI feeds into.
